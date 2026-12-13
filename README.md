@@ -1,6 +1,6 @@
 # fde-estudio-contable
 
-Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. **PE3: RAG con permisos por rol y búsqueda híbrida** (ver más abajo).
+Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. PE3: RAG con permisos por rol y búsqueda híbrida. **PE4: agente supervisado con LangGraph, servidor MCP propio y aprobación humana** (ver más abajo).
 
 Toma los CSV de "Mis Comprobantes" de ARCA de un cliente y una consulta del contador, y devuelve una proyección validada de lo que el cliente va a pagar en el período: IVA, Ingresos Brutos, Tributo Económico Municipal (TEM) o cuota de monotributo. Nada sale al cliente sin aprobación de un socio (`requires_partner_approval` es siempre `true`).
 
@@ -38,8 +38,14 @@ python -m unittest discover tests
 El código y los nombres de archivos están en inglés; comentarios y documentación, en castellano. `src/motor.py` conserva el nombre que pide la consigna.
 
 ```
+docs/             # PE4: diagrama del grafo (agent_graph.mmd / .png) y bitácora del asistente de código
 knowledge_base/   # PE3: documentos del estudio (ficticios), con encabezado de metadatos y roles
 src/
+  agent.py        # PE4: grafo LangGraph (decide / execute_tool / request_approval / respond) + CLI
+  mcp_server.py   # PE4: servidor MCP propio (4 herramientas de lectura, 2 de escritura)
+  mcp_client_demo.py  # PE4: script cliente que lista las herramientas y llama a una
+  studio_system.py    # PE4: sistema del estudio SIMULADO (SQLite con datos ficticios)
+  run_conversations.py  # PE4: las 5 conversaciones de ejemplo con traza y métricas
   rag.py          # PE3: ingest(), search() híbrida con filtro por rol, answer() con fuentes / requires_human
   rag_contract.py # PE3: User, SearchHit, Source, RagOutput (la Salida de la PE2 + sources)
   chunking.py     # PE3: limpieza y dos configuraciones de fragmentado (section / fixed)
@@ -103,3 +109,37 @@ La primera vez, ChromaDB descarga su modelo de embeddings local (all-MiniLM-L6-v
 - **Permisos antes de buscar (rol y cliente)**: el estudio atiende a varios clientes, así que `search()` pasa a ChromaDB `where={"$and": [{"role_<rol>": True}, {"client": {"$in": ["all", <CUIT del cliente en contexto>]}}]}`, tanto en la consulta vectorial como al traer el corpus de BM25. El CUIT sale de la Entrada de la PE2 (`client_cuit`). Un documento restringido nunca entra a los candidatos de un auxiliar y el legajo de un cliente nunca aparece cuando se consulta por otro; sin cliente en contexto solo se ve lo general.
 - **Búsqueda híbrida**: ranking vectorial (similitud coseno) + ranking BM25 (tokens sin acentos que conservan códigos como `477461`, `F.2002` o `P-884512`), fusionados con Reciprocal Rank Fusion (k = 60). BM25 solo aporta fragmentos con al menos 30 % del mejor puntaje, para que palabras comunes no metan ruido.
 - **Respuesta con fuentes**: el modelo solo ve los fragmentos recuperados y devuelve los `source_ids` que usó; el código arma `sources` desde lo recuperado y rechaza (con un reintento) cualquier fuente que no se haya recuperado o una respuesta sin fuentes. Si no hay evidencia, `requires_human = true`.
+
+## PE4: agente supervisado (LangGraph + MCP + aprobación humana)
+
+El agente decide en cada paso si **busca en los documentos** (`search_documents`, el RAG de la PE3, con el filtro por rol y cliente), **consulta el sistema del estudio** (herramientas de lectura del servidor MCP) o **propone una acción de escritura**. Antes de escribir se pausa con `interrupt()` y espera la decisión de un socio.
+
+![Grafo del agente](docs/agent_graph.png)
+
+```bash
+python src/rag.py ingest                     # una vez: índice del RAG (PE3)
+python src/studio_system.py seed --reset     # sistema simulado: data/studio_system.db (ficticio)
+python src/mcp_client_demo.py                # lista las herramientas del servidor MCP y llama a una
+python src/agent.py graph                    # exporta el grafo a docs/agent_graph.mmd (Mermaid)
+
+# Consulta
+python src/agent.py ask --user lucia --thread demo-1 "¿Qué le vence a Los Lapachos en octubre?"
+# Acción: se pausa y el proceso termina; se retoma después (otro proceso) con el mismo thread_id
+python src/agent.py ask --user lucia --thread demo-2 "Registrá la proyección de octubre de Los Lapachos"
+python src/agent.py state  --thread demo-2
+python src/agent.py resume --thread demo-2 --approver nicolas --approve
+python src/agent.py resume --thread demo-3 --approver mercedes --reject --reason "Faltan las NC"
+
+python src/run_conversations.py run [--model claude-haiku-5-5]   # C1-C5 + caso forzado -> results/
+python src/run_conversations.py summary results/agent_runs_*.csv  # promedios y KPI desde los CSV
+```
+
+**Grafo y estado** (`src/agent.py`). Estado: `messages`, `user`, `steps` y `pending_approval` (mensajes, usuario, pasos y pendiente_aprobacion de la consigna), más la decisión humana, el resultado, la traza y el uso de tokens. Nodos: `decide` (el modelo elige herramienta o responde), `execute_tool`, `request_approval` y `respond`. El bucle decide → ejecutar → decide termina cuando el modelo responde o al llegar a `max_steps` (6 por defecto, `AGENT_MAX_STEPS` o `--max-steps`); en ese caso cierra con un mensaje que dice hasta dónde llegó.
+
+**Estado persistente.** Checkpointer `SqliteSaver` en `data/agent_checkpoints.sqlite`: una conversación pausada esperando aprobación sobrevive al cierre del proceso y se retoma con el mismo `thread_id`; las repreguntas en el mismo hilo conservan el contexto.
+
+**Aprobación humana.** `register_projection` y `send_projection_to_client` escriben en el sistema, así que el grafo se pausa mostrando la acción y sus parámetros. Solo un socio puede aprobar (si aprueba un auxiliar, cuenta como rechazo). Aprobada: se ejecuta con `approved_by` = el socio. Rechazada: no se ejecuta y el agente informa el motivo. El modelo nunca ve los parámetros `requested_by` ni `approved_by` (los completa el agente), y el servidor MCP vuelve a verificar que `approved_by` sea un socio.
+
+**Servidor MCP** (`src/mcp_server.py`, SDK `mcp` 2.x, transporte stdio). Lectura: `list_clients`, `get_client_status`, `list_due_obligations`, `preview_projection`. Escritura: `register_projection`, `send_projection_to_client`. Parámetros tipados con Pydantic (CUIT de 11 dígitos, período `AAAA-MM`, estado enum, mensaje de 20 a 600 caracteres); un parámetro inválido vuelve como error con el campo que falló y el agente lo corrige una vez. Los montos los calcula el código (`reference.compute` sobre los CSV de ARCA), nunca el modelo.
+
+**Sistema simulado** (`src/studio_system.py`). SQLite con los 3 clientes ficticios de los legajos, sus vencimientos de octubre y noviembre 2026 (calendario de `knowledge_base/procedures/due_dates_2026.md`), proyecciones registradas, bandeja de salida simulada y bitácora de auditoría de cada escritura. En la PE5 se reemplaza por la integración real sin cambiar el contrato del servidor MCP.

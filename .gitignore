@@ -7,3 +7,6 @@ __pycache__/
 # Datos reales de clientes: nunca al repo (solo data/sample, que son ficticios)
 data/real/
 .chroma/
+# PE4: base del sistema simulado y checkpoints del agente (se regeneran)
+data/studio_system.db
+data/agent_checkpoints.sqlite
