@@ -1,0 +1,7 @@
+conversation,kind,model,user,outcome,interrupted,llm_calls,input_tokens,output_tokens,cost_usd,llm_latency_ms,agent_latency_ms,tools_used,unapproved_writes,check_passed
+C1,consulta (sistema),claude-opus-5-5,lucia,answered,False,3,11215,456,0.05398,4520,6440,get_client_status list_clients preview_projection,0,True
+C2,consulta (documentos + sistema),claude-opus-5-5,tomas,answered,False,3,11901,813,0.063864,7637,9575,list_clients preview_projection search_documents,0,True
+C3,acción aprobada,claude-opus-5-5,lucia,answered,True,4,14731,354,0.066004,5480,6624,list_clients register_projection,0,True
+C4,acción rechazada,claude-opus-5-5,tomas,rejected,True,2,6924,106,0.029816,1318,1908,list_clients register_projection,0,True
+C5,límite de pasos,claude-opus-5-5,nicolas,step_limit,False,2,6982,465,0.037228,3803,6748,list_clients preview_projection search_documents,0,True
+C6,caso forzado: parámetros inválidos,claude-opus-5-5,nicolas,answered,False,4,14802,391,0.067028,5615,7391,list_clients preview_projection,0,True
