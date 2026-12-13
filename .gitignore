@@ -10,3 +10,6 @@ data/real/
 # PE4: base del sistema simulado y checkpoints del agente (se regeneran)
 data/studio_system.db
 data/agent_checkpoints.sqlite
+# PE5: base del ERP legacy simulado y registro de eventos del webhook (se regeneran)
+data/legacy_erp.db
+data/webhook_events.sqlite

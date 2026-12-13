@@ -1,0 +1,27 @@
+tests/test_integration.py::test_dirty_dates_in_three_formats PASSED
+tests/test_integration.py::test_dirty_nulls_written_four_ways PASSED
+tests/test_integration.py::test_dirty_amounts_as_text PASSED
+tests/test_integration.py::test_dirty_inconsistent_case_and_abbreviations PASSED
+tests/test_integration.py::test_dirty_cuit_with_dashes_and_spaces PASSED
+tests/test_integration.py::test_dirty_status_codes_and_periods PASSED
+tests/test_integration.py::test_business_error_inside_http_200 PASSED
+tests/test_integration.py::test_legacy_rows_become_clean_models_and_bad_rows_are_dropped PASSED
+tests/test_integration.py::test_token_has_only_requested_scope_and_audience PASSED
+tests/test_integration.py::test_write_with_read_only_token_gets_403 PASSED
+tests/test_integration.py::test_write_tool_through_client_with_read_scope_raises_forbidden PASSED
+tests/test_integration.py::test_agent_cannot_obtain_the_denied_scope PASSED
+tests/test_integration.py::test_expired_wrong_audience_and_bad_secret_are_rejected PASSED
+tests/test_integration.py::test_legacy_down_retries_with_cap_then_gives_up PASSED
+tests/test_integration.py::test_legacy_503_is_retried_and_recovers PASSED
+tests/test_integration.py::test_backend_turns_outage_into_clear_error PASSED
+tests/test_integration.py::test_webhook_rejects_invalid_signature PASSED
+tests/test_integration.py::test_webhook_rejects_event_older_than_5_minutes PASSED
+tests/test_integration.py::test_webhook_same_event_id_is_processed_once PASSED
+tests/test_integration.py::test_webhook_answers_fast_and_processes_in_background PASSED
+tests/test_integration.py::test_webhook_meta_verification_challenge PASSED
+tests/test_integration.py::test_mcp_server_keeps_its_contract_over_the_legacy PASSED
+tests/test_integration.py::test_agent_reports_system_down_without_breaking PASSED
+tests/test_integration.py::test_whatsapp_message_goes_through_webhook_agent_and_test_server PASSED
+tests/test_integration.py::test_unknown_phone_is_not_sent_to_the_agent PASSED
+============================== 25 passed in 8.89s ==============================
+50 passed in 31.23s

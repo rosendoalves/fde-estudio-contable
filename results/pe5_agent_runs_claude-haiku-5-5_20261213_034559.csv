@@ -1,0 +1,8 @@
+conversation,kind,model,user,outcome,interrupted,llm_calls,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_usd,llm_latency_ms,agent_latency_ms,tools_used,unapproved_writes,check_passed
+C1,consulta (sistema),claude-haiku-5-5,lucia,answered,False,3,11345,484,10327,1010,0.000472,2550,5209,get_client_status list_clients preview_projection,0,True
+C2,consulta (documentos + sistema),claude-haiku-5-5,tomas,answered,False,3,14244,855,10554,3682,0.000995,4204,7058,list_clients preview_projection search_documents,0,True
+C3,acción aprobada,claude-haiku-5-5,lucia,answered,True,4,14713,289,13963,738,0.000377,2216,4162,list_clients register_projection,0,True
+C4,acción rechazada,claude-haiku-5-5,tomas,rejected,True,2,6955,160,6547,402,0.000196,1245,2192,list_clients register_projection,0,True
+C5,límite de pasos,claude-haiku-5-5,nicolas,step_limit,False,2,7944,498,5802,2136,0.000574,2095,6419,list_clients list_due_obligations preview_projection,0,True
+C6,caso forzado: parámetros inválidos,claude-haiku-5-5,nicolas,answered,False,4,14855,414,13945,900,0.00046,2615,5225,list_clients preview_projection,0,True
+C7,caso forzado: sistema del estudio caído,claude-haiku-5-5,lucia,system_down,False,1,3324,69,3320,0,6.8e-05,545,2937,list_clients,0,True

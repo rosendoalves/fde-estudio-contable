@@ -22,8 +22,9 @@ SERVER = Path(__file__).resolve().parent / "mcp_server.py"
 
 def server_params() -> StdioServerParameters:
     # El cliente stdio de MCP NO hereda todo el entorno (solo HOME, PATH, etc.): hay que pasarle
-    # explícitamente STUDIO_DB, si no el servidor abre la base por defecto y no la que se está usando.
-    env = {k: v for k, v in os.environ.items() if k == "STUDIO_DB"}
+    # explícitamente STUDIO_DB (y LEGACY_*), si no el servidor abre la base por defecto y no la que se está usando.
+    # PE5: también la configuración del backend y del ERP legacy (STUDIO_BACKEND, LEGACY_*).
+    env = {k: v for k, v in os.environ.items() if k.startswith(("STUDIO_", "LEGACY_"))}
     return StdioServerParameters(command=sys.executable, args=[str(SERVER)], env=env or None)
 
 

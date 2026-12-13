@@ -14,6 +14,7 @@ from pathlib import Path
 
 TMP = tempfile.mkdtemp()
 os.environ["STUDIO_DB"] = str(Path(TMP) / "studio.db")      # antes de importar: lo lee el servidor MCP
+os.environ["STUDIO_BACKEND"] = "sqlite"   # estas pruebas son las de la PE4 (sistema simulado en SQLite)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from langchain_core.messages import AIMessage  # noqa: E402

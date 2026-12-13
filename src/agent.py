@@ -1,4 +1,8 @@
-"""Agente supervisado del estudio contable (PE4): LangGraph + MCP + aprobación humana.
+"""Agente supervisado del estudio contable (PE4 + PE5): LangGraph + MCP + aprobación humana.
+
+PE5: las herramientas MCP ahora van contra el ERP legacy (OAuth2 + adaptador). Si el ERP no responde
+tras los reintentos, la consulta termina con outcome = "system_down" y un mensaje claro al usuario.
+También se agregó prompt caching (herramientas + sistema + historial) para bajar el costo.
 
 Grafo (ver docs/agent_graph.mmd):
 
@@ -53,6 +57,7 @@ from pydantic import BaseModel, Field, ValidationError
 sys.path.insert(0, str(Path(__file__).parent))
 from contract import CUIT_PATTERN  # noqa: E402
 from mcp_client_demo import result_text, server_params  # noqa: E402
+from legacy_backend import UNAVAILABLE_MARK  # noqa: E402
 from mcp_server import WRITE_TOOLS  # noqa: E402
 from motor import PRICES_USD_PER_MTOK  # noqa: E402
 
@@ -67,6 +72,14 @@ MAX_STEPS = int(os.getenv("AGENT_MAX_STEPS", "6"))
 CURRENT_PERIOD, NEXT_PERIOD = "2026-10", "2026-11"   # período de trabajo del sistema simulado
 SERVER_ONLY_ARGS = {"requested_by", "approved_by"}   # los completa el agente, nunca el modelo
 
+# PE5: prompt caching. La parte fija de cada pedido (herramientas + prompt de sistema, ~3.300 tokens)
+# se cachea; dentro de una consulta también se cachea el historial que crece paso a paso.
+PROMPT_CACHE = os.getenv("PROMPT_CACHE", "1") == "1"
+CACHE = {"type": "ephemeral"}   # TTL de 5 minutos
+# Precio de la lectura de caché (USD por millón); la escritura cuesta 1,25 x la entrada normal.
+CACHE_READ_USD_PER_MTOK = {"claude-opus-5-5": 0.20, "claude-sonnet-5-5": 0.10, "claude-haiku-5-5": 0.01}
+CACHE_WRITE_FACTOR = 1.25
+
 
 # ------------------------------------------------------------------ estado --
 
@@ -77,7 +90,7 @@ class AgentState(TypedDict, total=False):
     max_steps: int
     pending_approval: Optional[dict]                      # "pendiente_aprobacion": acción esperando a un socio
     approval: Optional[dict]                              # decisión de la persona: approved, approver, reason
-    outcome: str                                          # answered | rejected | step_limit
+    outcome: str                                          # answered | rejected | step_limit | system_down
     final_answer: str
     trace: Annotated[list[str], operator.add]             # traza legible de pasos (para la entrega)
     usage: Annotated[list[dict], operator.add]            # tokens, costo y latencia de cada llamada al modelo
@@ -201,14 +214,49 @@ def _last_ai(state: AgentState) -> Optional[AIMessage]:
 
 def make_llm(model: str):
     from langchain_anthropic import ChatAnthropic
-    return ChatAnthropic(model=model, max_tokens=4096, output_config={"effort": EFFORT}, max_retries=2)
+    # cache_control a nivel del pedido = caché automática sobre el último bloque (el historial que crece).
+    extra = {"model_kwargs": {"cache_control": CACHE}} if PROMPT_CACHE else {}
+    return ChatAnthropic(model=model, max_tokens=4096, output_config={"effort": EFFORT}, max_retries=2, **extra)
+
+
+def cached_tools(tools: list[dict]) -> list[dict]:
+    """Marca la última herramienta con cache_control: todas las definiciones quedan en caché."""
+    if not PROMPT_CACHE or not tools:
+        return tools
+    return tools[:-1] + [{**tools[-1], "cache_control": CACHE}]
+
+
+def system_message(user: dict) -> SystemMessage:
+    text = system_prompt(user)
+    if not PROMPT_CACHE:
+        return SystemMessage(text)
+    return SystemMessage([{"type": "text", "text": text, "cache_control": CACHE}])
+
+
+def usage_cost(model: str, u: dict) -> dict:
+    """Tokens y costo de una llamada, separando lo leído y lo escrito en caché.
+
+    En LangChain usage_metadata.input_tokens ya incluye los tokens de caché; acá se separan para
+    cobrarlos al precio que corresponde.
+    """
+    details = u.get("input_token_details") or {}
+    read = details.get("cache_read") or 0
+    write = (details.get("cache_creation") or 0) + (details.get("ephemeral_5m_input_tokens") or 0) \
+        + (details.get("ephemeral_1h_input_tokens") or 0)
+    total_in, out = u.get("input_tokens", 0), u.get("output_tokens", 0)
+    price_in, price_out = PRICES_USD_PER_MTOK.get(model, (0.0, 0.0))
+    price_read = CACHE_READ_USD_PER_MTOK.get(model, price_in)
+    cost = ((total_in - read - write) * price_in + read * price_read + write * price_in * CACHE_WRITE_FACTOR
+            + out * price_out) / 1e6
+    return {"input_tokens": total_in, "output_tokens": out, "cache_read_tokens": read,
+            "cache_write_tokens": write, "cost_usd": round(cost, 6)}
 
 
 def build_graph(llm=None, tools: Optional[list[dict]] = None, toolbox: Optional[Toolbox] = None,
                 checkpointer=None, model: str = MODEL):
     """Arma y compila el grafo. llm/tools/toolbox se pueden reemplazar en las pruebas."""
     tools = tools if tools is not None else [SEARCH_TOOL] + mcp_tool_specs()
-    llm = (llm or make_llm(model)).bind_tools(tools)
+    llm = (llm or make_llm(model)).bind_tools(cached_tools(tools))
     toolbox = toolbox or Toolbox()
 
     def decide(state: AgentState) -> dict:
@@ -216,13 +264,9 @@ def build_graph(llm=None, tools: Optional[list[dict]] = None, toolbox: Optional[
         if steps >= limit:
             return {"outcome": "step_limit", "trace": [f"[decidir] se alcanzó el máximo de {limit} pasos"]}
         start = time.perf_counter()
-        reply: AIMessage = llm.invoke([SystemMessage(system_prompt(state["user"]))] + state["messages"])
+        reply: AIMessage = llm.invoke([system_message(state["user"])] + state["messages"])
         latency = round((time.perf_counter() - start) * 1000)
-        u = reply.usage_metadata or {}
-        price_in, price_out = PRICES_USD_PER_MTOK.get(model, (0.0, 0.0))
-        usage = {"input_tokens": u.get("input_tokens", 0), "output_tokens": u.get("output_tokens", 0),
-                 "latency_ms": latency}
-        usage["cost_usd"] = round(usage["input_tokens"] * price_in / 1e6 + usage["output_tokens"] * price_out / 1e6, 6)
+        usage = usage_cost(model, dict(reply.usage_metadata or {})) | {"latency_ms": latency}
 
         calls = reply.tool_calls
         writes = [c for c in calls if c["name"] in WRITE_TOOLS]
@@ -296,11 +340,16 @@ def build_graph(llm=None, tools: Optional[list[dict]] = None, toolbox: Optional[
             messages.append(ToolMessage(content=text, tool_call_id=call["id"], name=name,
                                         status="success" if ok else "error"))
             trace.append(f"[ejecutar] {name} -> {'ok' if ok else 'ERROR'}: {_short(text.replace(chr(10), ' '), 200)}")
+            if not ok and UNAVAILABLE_MARK in text:
+                # PE5: el sistema del estudio no respondió tras los reintentos del cliente legacy.
+                # No se sigue llamando al modelo: se le avisa al usuario con un mensaje claro.
+                outcome = "system_down"
+                trace.append("[ejecutar] el sistema del estudio está caído: se corta la consulta y se avisa")
         return {"messages": messages, "trace": trace, "outcome": outcome, "pending_approval": None,
                 "force_invalid_args": force}
 
     def route_after_execute(state: AgentState) -> str:
-        return "rechazada" if state.get("outcome") == "rejected" else "seguir"
+        return {"rejected": "rechazada", "system_down": "sistema_caido"}.get(state.get("outcome"), "seguir")
 
     def respond(state: AgentState) -> dict:
         outcome = state.get("outcome") or "answered"
@@ -317,6 +366,13 @@ def build_graph(llm=None, tools: Optional[list[dict]] = None, toolbox: Optional[
             text = (f"No ejecuté la acción ({what}) porque {approval.get('approver', 'el socio')} la rechazó"
                     + (f": \"{approval['reason']}\"." if approval.get("reason") else ".")
                     + " No se cambió nada en el sistema del estudio.")
+            msg = [AIMessage(content=text)]
+        elif outcome == "system_down":
+            done = [m.name for m in state["messages"] if isinstance(m, ToolMessage) and m.status == "success"]
+            text = ("No pude completar tu pedido: el sistema del estudio no está respondiendo (lo intenté "
+                    f"{os.getenv('LEGACY_MAX_ATTEMPTS', '3')} veces). No se registró ni se envió nada. "
+                    "Probá de nuevo en unos minutos; si sigue caído, avisale a un socio."
+                    + (f" Lo que sí llegué a consultar: {', '.join(done)}." if done else ""))
             msg = [AIMessage(content=text)]
         else:
             ai = _last_ai(state)
@@ -335,7 +391,8 @@ def build_graph(llm=None, tools: Optional[list[dict]] = None, toolbox: Optional[
         "lectura": "execute_tool", "escritura": "request_approval",
         "responder_o_limite": "respond"})
     g.add_edge("request_approval", "execute_tool")
-    g.add_conditional_edges("execute_tool", route_after_execute, {"seguir": "decide", "rechazada": "respond"})
+    g.add_conditional_edges("execute_tool", route_after_execute,
+                            {"seguir": "decide", "rechazada": "respond", "sistema_caido": "respond"})
     g.add_edge("respond", END)
     return g.compile(checkpointer=checkpointer)
 

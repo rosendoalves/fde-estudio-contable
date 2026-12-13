@@ -1,0 +1,18 @@
+sequenceDiagram
+    autonumber
+    actor U as Lucía (auxiliar)
+    participant C as Canal (web interna / WhatsApp)
+    participant IdP as IdP del estudio (SSO, OIDC)
+    participant A as Agente IA (client_id studio-agent)
+    participant ERP as ERP legacy (API)
+    U->>C: abre el asistente
+    C->>IdP: Authorization Code + PKCE (code_challenge)
+    IdP-->>U: login único del estudio (+ 2FA)
+    IdP-->>C: id_token + access_token de Lucía (sub=lucia, roles=[auxiliar])
+    C->>A: consulta + token de Lucía (identidad del usuario)
+    A->>IdP: Token Exchange (RFC 8693): subject_token=Lucía, actor=studio-agent
+    IdP-->>A: token para el ERP: sub=lucia, act.sub=studio-agent, aud=legacy-erp-api, scope=lectura
+    A->>ERP: GET /api/v1/... (Bearer, 15 min)
+    ERP-->>A: datos (filtrados por los permisos de Lucía)
+    Note over A,ERP: Escrituras: el agente pide scope escritura solo después de la aprobación de un socio.<br/>la bitácora guarda sub (en nombre de quién) y act (qué agente actuó)
+    A-->>C: respuesta
