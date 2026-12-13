@@ -1,0 +1,8 @@
+conversation,kind,model,user,outcome,interrupted,llm_calls,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_usd,llm_latency_ms,agent_latency_ms,tools_used,unapproved_writes,check_passed
+C1,consulta (sistema),claude-opus-5-5,lucia,answered,False,3,11225,489,6936,4281,0.032604,4795,7469,get_client_status list_clients preview_projection,0,True
+C2,consulta (documentos + sistema),claude-opus-5-5,tomas,answered,False,3,11910,770,9439,2463,0.029635,6892,9497,list_clients preview_projection search_documents,0,True
+C3,acción aprobada,claude-opus-5-5,lucia,answered,True,4,14694,321,13931,751,0.01301,4325,6128,list_clients register_projection,0,True
+C4,acción rechazada,claude-opus-5-5,tomas,rejected,True,2,6928,106,6547,375,0.005329,1294,2234,list_clients register_projection,0,True
+C5,límite de pasos,claude-opus-5-5,nicolas,step_limit,False,2,6986,354,5802,1178,0.014155,3014,6733,list_clients preview_projection search_documents,0,True
+C6,caso forzado: parámetros inválidos,claude-opus-5-5,nicolas,answered,False,4,14823,471,13945,868,0.016589,6675,9285,list_clients preview_projection,0,True
+C7,caso forzado: sistema del estudio caído,claude-opus-5-5,lucia,system_down,False,1,3324,27,3223,97,0.001686,397,2764,list_clients,0,True

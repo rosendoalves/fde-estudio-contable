@@ -1,6 +1,6 @@
 # fde-estudio-contable
 
-Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. PE3: RAG con permisos por rol y búsqueda híbrida. **PE4: agente supervisado con LangGraph, servidor MCP propio y aprobación humana** (ver más abajo).
+Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. PE3: RAG con permisos por rol y búsqueda híbrida. **PE4: agente supervisado con LangGraph, servidor MCP propio y aprobación humana**. **PE5: integración con el sistema legacy del estudio (OAuth2 con scopes mínimos, adaptador de datos sucios) y canal WhatsApp por un webhook seguro con cola** (ver más abajo).
 
 Toma los CSV de "Mis Comprobantes" de ARCA de un cliente y una consulta del contador, y devuelve una proyección validada de lo que el cliente va a pagar en el período: IVA, Ingresos Brutos, Tributo Económico Municipal (TEM) o cuota de monotributo. Nada sale al cliente sin aprobación de un socio (`requires_partner_approval` es siempre `true`).
 
@@ -30,7 +30,7 @@ python src/evaluate.py
 Pruebas sin API key (un cliente falso simula al modelo):
 
 ```bash
-python -m unittest discover tests
+python -m pytest -q          # 50 pruebas: PE2-PE4 (unittest) + PE5 (tests/test_integration.py)
 ```
 
 ## Estructura
@@ -41,6 +41,15 @@ El código y los nombres de archivos están en inglés; comentarios y documentac
 docs/             # PE4: diagrama del grafo (agent_graph.mmd / .png) y bitácora del asistente de código
 knowledge_base/   # PE3: documentos del estudio (ficticios), con encabezado de metadatos y roles
 src/
+  legacy_erp.py   # PE5: ERP legacy SIMULADO (FastAPI): datos sucios, /token OAuth2, scopes, límites, caída simulada
+  legacy_adapter.py   # PE5: adaptador / capa anticorrupción -> modelos Pydantic limpios
+  legacy_client.py    # PE5: cliente HTTP del ERP: token por scope, reintentos con tope, errores claros
+  legacy_backend.py   # PE5: las 6 funciones del servidor MCP sobre el ERP (mismo contrato que studio_system)
+  webhook_app.py      # PE5: POST /webhook (HMAC + timestamp + idempotencia) -> cola -> trabajador
+  whatsapp_channel.py # PE5: formato WhatsApp Business, directorio de teléfonos, envío y paso por el agente
+  mock_whatsapp.py    # PE5: servidor de prueba de la WhatsApp Cloud API
+  local_services.py   # PE5: levanta servidores FastAPI en hilos (pruebas y demos)
+  run_integration_demo.py  # PE5: demo de punta a punta con salida para la evidencia
   agent.py        # PE4: grafo LangGraph (decide / execute_tool / request_approval / respond) + CLI
   mcp_server.py   # PE4: servidor MCP propio (4 herramientas de lectura, 2 de escritura)
   mcp_client_demo.py  # PE4: script cliente que lista las herramientas y llama a una
@@ -58,6 +67,7 @@ src/
   evaluate.py     # corre los 5 casos de cases.json y compara con el KPI
 data/sample/      # dos clientes FICTICIOS: monotributo y responsable inscripto
 data/users.json   # PE3: usuarios ficticios y su rol (socio / auxiliar)
+data/channel_users.json  # PE5: teléfono de WhatsApp (ficticio) -> usuario del estudio
 data/rag_questions.json  # PE3: las 10 preguntas de prueba con documento esperado y condición de aprobación
 tests/            # pruebas offline del contrato, el reintento y los errores
 results/          # CSV de cada corrida de evaluate.py
@@ -143,3 +153,39 @@ python src/run_conversations.py summary results/agent_runs_*.csv  # promedios y 
 **Servidor MCP** (`src/mcp_server.py`, SDK `mcp` 2.x, transporte stdio). Lectura: `list_clients`, `get_client_status`, `list_due_obligations`, `preview_projection`. Escritura: `register_projection`, `send_projection_to_client`. Parámetros tipados con Pydantic (CUIT de 11 dígitos, período `AAAA-MM`, estado enum, mensaje de 20 a 600 caracteres); un parámetro inválido vuelve como error con el campo que falló y el agente lo corrige una vez. Los montos los calcula el código (`reference.compute` sobre los CSV de ARCA), nunca el modelo.
 
 **Sistema simulado** (`src/studio_system.py`). SQLite con los 3 clientes ficticios de los legajos, sus vencimientos de octubre y noviembre 2026 (calendario de `knowledge_base/procedures/due_dates_2026.md`), proyecciones registradas, bandeja de salida simulada y bitácora de auditoría de cada escritura. En la PE5 se reemplaza por la integración real sin cambiar el contrato del servidor MCP.
+
+## PE5: integración con el sistema del cliente
+
+El servidor MCP de la PE4 ya no lee un SQLite prolijo: habla con el **ERP legacy del estudio** (simulado en `src/legacy_erp.py`, representa un sistema de gestión contable de escritorio con una API HTTP agregada encima). El agente además recibe consultas por **WhatsApp** a través de un webhook seguro. Diagramas: [integración](docs/integration_pe5.png) y [diseño de SSO](docs/sso_flow.png) (fuentes Mermaid en `docs/*.mmd`).
+
+```
+WhatsApp ──POST /webhook──► webhook_app (HMAC + timestamp + event_id) ──► cola ──► trabajador
+                                                                                     │
+                                       mock_whatsapp ◄── send_text ◄── respuesta ◄── agente (LangGraph, PE4)
+                                                                                     │ MCP (stdio, mismo contrato)
+                                                                                     ▼
+                                     legacy_backend ─► legacy_client ─(OAuth2 Bearer, scope mínimo)─► ERP legacy
+                                            ▲                                                      │
+                                            └──────────── legacy_adapter (datos limpios) ◄─────────┘
+```
+
+```bash
+pip install -r requirements.txt
+python -m pytest tests/test_integration.py -v        # 25 pruebas PE5, sin API key
+python src/legacy_erp.py --port 8070 --reset          # el ERP legacy solo (docs en http://127.0.0.1:8070/docs)
+python src/run_integration_demo.py                    # demo completa: OAuth2, datos sucios, MCP, webhook, canal, caída
+python src/run_conversations.py run [--model claude-haiku-5-5]   # C1-C5 + C6/C7 forzados, sobre el ERP legacy
+python src/run_conversations.py summary results/pe5_agent_runs_*.csv
+```
+
+**Adaptador de datos sucios** (`src/legacy_adapter.py`). Convierte las filas del ERP (`CM_TAXID`, `DS_DUEDATE`, `DS_AMOUNT`...) en `Client`, `Obligation` y `Projection` (Pydantic, `extra="forbid"`). Normaliza: fechas en tres formatos (`18/11/2026`, `20261118`, `2026-11-18`), nulos escritos de cuatro maneras (`None`, `""`, `NULL`, `-`), montos como texto (`"1.234,50"`, `"$ 275.478,00"`), mayúsculas y abreviaturas inconsistentes (`I.V.A.`, `iva`, `Ing. Brutos`, `MONOT`, `R.I.`), CUIT con guiones o espacios, códigos de estado viejos (`P`, `PEND`, `PRY`, `PRES`), períodos `10/2026` y `202610`, espacios sobrantes y errores de negocio que vuelven con HTTP 200 y `RC` distinto de `"00"`. Una fila que no se puede normalizar se descarta y se registra en el log, sin romper la consulta. El servidor MCP elige el backend con `STUDIO_BACKEND` (`legacy` por defecto, `sqlite` = PE4) y su contrato no cambió (lo verifica `test_mcp_server_keeps_its_contract_over_the_legacy`).
+
+**OAuth2 y permisos mínimos.** `POST /token` (client credentials) emite un JWT de 15 minutos con `iss`, `aud` (la API del ERP) y solo los scopes pedidos. Las herramientas de lectura piden un token con scope `lectura` y las de escritura uno con `escritura`; escribir con un token de lectura devuelve **403** (`insufficient_scope`). El cliente `studio-agent` **no puede pedir el scope `presentacion`** (marcar una DDJJ como presentada): eso queda para la aplicación de los socios. Cada escritura queda en la bitácora del ERP con el agente (`sub` del token) y la persona en cuyo nombre actúa (`X-On-Behalf-Of`) y quién aprobó.
+
+**Webhook seguro** (`src/webhook_app.py`). Valida sobre los bytes crudos, antes de parsear: firma HMAC-SHA256 de `timestamp + "." + cuerpo` en `X-Hub-Signature-256` (comparación en tiempo constante) y `X-Webhook-Timestamp` con no más de 5 minutos: si no, **401**. El `id` del mensaje de WhatsApp (`wamid...`) es el `event_id`: se guarda con `INSERT OR IGNORE`, así un reintento del emisor se responde 200 pero no se procesa de nuevo. Responde 200 en milisegundos y un hilo trabajador toma los eventos de la cola, los pasa por el agente y contesta con `send_text` (Cloud API `POST /v21.0/{phone_number_id}/messages`), que en desarrollo apunta a `src/mock_whatsapp.py`.
+
+**Sistema caído.** `LegacyClient` reintenta conexión rechazada, timeouts, 5xx y 429 con espera exponencial y **tope de 3 intentos** (`LEGACY_MAX_ATTEMPTS`); un 403 no se reintenta. Si se agota, el servidor MCP devuelve el error y el agente corta la consulta con `outcome = "system_down"` y le dice al usuario que no pudo completar la acción y que no se cambió nada (conversación C7).
+
+**Prompt caching** (pendiente de la PE4). Las definiciones de herramientas, el prompt de sistema y el historial de cada consulta se cachean (`cache_control`), y el costo se calcula separando los tokens leídos de caché (0,05 x en Opus 5.5) y los escritos (1,25 x). En la misma batería C1-C5 el costo promedio de Opus pasó de USD 0,0502 (PE4) a USD 0,0189 (ver `results/pe5_agent_runs_*.csv`). `PROMPT_CACHE=0` lo desactiva.
+
+**Arreglo de la PE4.** El SDK de MCP solo pasa al modelo el texto de las excepciones `ToolError`; los errores de negocio (`StudioError`) llegaban como "Error executing tool ...". Ahora `mcp_server.business_errors` los convierte y el modelo lee el motivo.

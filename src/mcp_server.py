@@ -12,22 +12,38 @@ en la pausa de human-in-the-loop (el modelo nunca lo ve ni lo puede inventar) y 
 verificar que sea un socio. Es una segunda barrera: aunque alguien llame al servidor sin pasar por el
 agente, una escritura sin socio se rechaza.
 
+PE5: desde esta entrega las herramientas leen y escriben en el ERP legacy del estudio (OAuth2 con
+scopes mínimos + adaptador de datos sucios). El contrato (nombres, parámetros y respuestas) no cambió.
+Con STUDIO_BACKEND=sqlite vuelve a usar el sistema simulado de la PE4.
+
 Transporte stdio:  python src/mcp_server.py
 Probarlo:          python src/mcp_client_demo.py
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
+import functools
+
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 sys.path.insert(0, str(Path(__file__).parent))
-import studio_system as system  # noqa: E402
 from contract import CUIT_PATTERN, PERIOD_PATTERN  # noqa: E402
+
+# PE5: el mismo contrato MCP sobre dos backends intercambiables.
+#   legacy  -> ERP legacy vía OAuth2 + adaptador (src/legacy_backend.py)   [por defecto desde la PE5]
+#   sqlite  -> sistema simulado de la PE4 (src/studio_system.py)
+BACKEND = os.getenv("STUDIO_BACKEND", "legacy")
+if BACKEND == "sqlite":
+    import studio_system as system  # noqa: E402
+else:
+    import legacy_backend as system  # noqa: E402
 
 WRITE_TOOLS = {"register_projection", "send_projection_to_client"}
 
@@ -43,11 +59,28 @@ mcp = MCPServer(
                  "register_projection y send_projection_to_client escriben y requieren aprobación de un socio.",
 )
 
+def business_errors(fn):
+    """PE5: los errores de negocio (StudioError) llegan al modelo con su texto.
+
+    Sin esto, el SDK de MCP trata cualquier excepción que no sea ToolError como una caída y al modelo
+    solo le llega "Error executing tool <nombre>" (así pasaba en la PE4). Con ToolError el modelo lee
+    el motivo (cliente inexistente, falta registrar la proyección, sistema del estudio caído...).
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except system.StudioError as err:
+            raise ToolError(str(err)) from err
+    return wrapper
+
+
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 
 
 @mcp.tool(annotations=READ)
+@business_errors
 def list_clients() -> list[dict]:
     """LECTURA. Lista los clientes del estudio: CUIT, razón social, régimen (monotributo o
     responsable_inscripto), auxiliar asignado y si ya tiene los CSV de ARCA descargados.
@@ -56,6 +89,7 @@ def list_clients() -> list[dict]:
 
 
 @mcp.tool(annotations=READ)
+@business_errors
 def get_client_status(client_cuit: Cuit, period: Period) -> dict:
     """LECTURA. Estado de UN cliente en un período: sus vencimientos (impuesto, fecha, estado
     pendiente/proyectada/presentada, monto proyectado), la última proyección registrada y cuántos
@@ -64,6 +98,7 @@ def get_client_status(client_cuit: Cuit, period: Period) -> dict:
 
 
 @mcp.tool(annotations=READ)
+@business_errors
 def list_due_obligations(
     period: Period,
     status: Annotated[Optional[Literal["pendiente", "proyectada", "presentada"]],
@@ -75,6 +110,7 @@ def list_due_obligations(
 
 
 @mcp.tool(annotations=READ)
+@business_errors
 def preview_projection(client_cuit: Cuit, period: Period) -> dict:
     """LECTURA. Calcula (sin guardar nada) la proyección de impuestos de un cliente para un período
     a partir de sus CSV de ARCA: base de ventas, IVA / IIBB / TEM o cuota de monotributo, total y
@@ -83,6 +119,7 @@ def preview_projection(client_cuit: Cuit, period: Period) -> dict:
 
 
 @mcp.tool(annotations=WRITE)
+@business_errors
 def register_projection(client_cuit: Cuit, period: Period, requested_by: UserId, approved_by: UserId) -> dict:
     """ESCRITURA (requiere aprobación de un socio). Registra en el sistema la proyección del período
     calculada desde los CSV de ARCA y pasa los vencimientos a estado 'proyectada' con su monto.
@@ -91,6 +128,7 @@ def register_projection(client_cuit: Cuit, period: Period, requested_by: UserId,
 
 
 @mcp.tool(annotations=WRITE)
+@business_errors
 def send_projection_to_client(
     client_cuit: Cuit,
     period: Period,

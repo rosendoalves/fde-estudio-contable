@@ -1,0 +1,14 @@
+flowchart LR
+    WA["WhatsApp Business<br/>(servidor de prueba en dev)"] -- "POST /webhook<br/>HMAC + timestamp" --> WH["webhook_app<br/>401 firma/vencido<br/>event_id único"]
+    WH -- "200 en ms" --> WA
+    WH -- encola --> Q[("cola + tabla<br/>webhook_events")]
+    Q --> W["trabajador"]
+    W --> AG["Agente LangGraph<br/>(PE4: decide / aprobación)"]
+    AG -- "MCP stdio<br/>(mismo contrato)" --> MCP["mcp_server"]
+    MCP --> BE["legacy_backend"]
+    BE --> CL["legacy_client<br/>token por scope<br/>3 intentos"]
+    CL -- "POST /token<br/>client credentials" --> ERP["ERP legacy<br/>(FastAPI simulado)"]
+    CL -- "Bearer lectura / escritura" --> ERP
+    ERP -- "datos sucios" --> AD["legacy_adapter<br/>Pydantic limpio"]
+    AD --> BE
+    W -- "send_text<br/>/v21.0/{id}/messages" --> WA

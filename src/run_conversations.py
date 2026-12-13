@@ -1,4 +1,8 @@
-"""Las 5 conversaciones de ejemplo de la PE4 (+1 caso forzado), con traza de pasos y métricas.
+"""Las 5 conversaciones de ejemplo de la PE4 (+2 casos forzados), con traza de pasos y métricas.
+
+PE5: las mismas conversaciones corren ahora contra el ERP legacy (OAuth2 + adaptador), que se levanta
+en un hilo de este proceso con una base limpia por conversación. Se agregó C7 (sistema caído) y las
+métricas separan los tokens leídos y escritos en la caché de prompts.
 
   C1  consulta al sistema (MCP, solo lectura)
   C2  consulta a documentos + sistema (RAG + MCP, solo lectura)
@@ -7,14 +11,15 @@
   C4  acción RECHAZADA: no se ejecuta y el agente lo informa
   C5  llega al límite de pasos (max_steps = 2 para forzarlo)
   C6  caso forzado: se corrompe el período de la primera herramienta y el agente reintenta
+  C7  caso forzado (PE5): el ERP legacy está caído (503); el agente reintenta con tope y avisa
 
 Cada corrida parte de una base del sistema y de checkpoints limpios, y verifica el resultado en la
 base (por ejemplo, que la acción rechazada no haya escrito nada). Guarda la traza en
-results/agent_traces_<modelo>_<fecha>.md y las métricas en results/agent_runs_<modelo>_<fecha>.csv.
+results/pe5_agent_traces_<modelo>_<fecha>.md y las métricas en results/pe5_agent_runs_<modelo>_<fecha>.csv.
 
 Uso:
     python src/run_conversations.py run [--model claude-haiku-5-5]
-    python src/run_conversations.py summary results/agent_runs_*.csv   # promedios y KPI desde los CSV
+    python src/run_conversations.py summary results/pe5_agent_runs_*.csv   # promedios y KPI desde los CSV
 """
 from __future__ import annotations
 
@@ -27,13 +32,17 @@ import tempfile
 import time
 from pathlib import Path
 
-RUN_DIR = Path(tempfile.mkdtemp(prefix="pe4_"))
+RUN_DIR = Path(tempfile.mkdtemp(prefix="pe5_"))
 os.environ.setdefault("STUDIO_DB", str(RUN_DIR / "studio_system.db"))   # base limpia por corrida
+os.environ.setdefault("LEGACY_DB", str(RUN_DIR / "legacy_erp.db"))
+os.environ.setdefault("STUDIO_BACKEND", "legacy")
 
 sys.path.insert(0, str(Path(__file__).parent))
 from langgraph.types import Command  # noqa: E402
 
-import studio_system  # noqa: E402
+import legacy_backend  # noqa: E402
+import legacy_erp  # noqa: E402
+from local_services import ServerThread  # noqa: E402
 from agent import MODEL, build_graph, mcp_tool_specs, open_checkpointer, new_turn, print_pause, \
     run_until_pause, SEARCH_TOOL  # noqa: E402
 
@@ -71,7 +80,11 @@ CONVERSATIONS = [
     {"id": "C6", "kind": "caso forzado: parámetros inválidos", "user": "nicolas", "force_invalid_args": True,
      "turns": ["¿Cuánto da la proyección de octubre de Ferretería Los Lapachos?"],
      "expect_tools": {"preview_projection"}, "expect_outcome": "answered"},
+    {"id": "C7", "kind": "caso forzado: sistema del estudio caído", "user": "lucia", "outage": True,
+     "turns": ["¿Qué le vence a Ferretería Los Lapachos en octubre?"],
+     "expect_tools": set(), "expect_outcome": "system_down"},
 ]
+FORCED = {"C6", "C7"}   # no entran en los promedios contra el KPI
 
 
 def check_db(conv: dict) -> tuple[bool, str, int]:
@@ -79,16 +92,16 @@ def check_db(conv: dict) -> tuple[bool, str, int]:
 
     Devuelve (ok, nota, escrituras_sin_aprobación). Solo C3 tiene una escritura aprobada.
     """
-    con = studio_system.connect()
-    writes = con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+    legacy_erp.set_outage(False)
+    writes = legacy_erp.db().execute("SELECT COUNT(*) FROM AUDITLOG").fetchone()[0]
     approved = conv.get("decision", {}).get("approved", False)
     unapproved = 0 if approved else writes
     if conv["id"] == "C3":
-        reg = studio_system.get_client_status(LAPACHOS, "2026-10")["registered_projection"]
+        reg = legacy_backend.get_client_status(LAPACHOS, "2026-10")["registered_projection"]
         ok = reg is not None and reg["approved_by"] == "nicolas" and writes == 1
         return ok, f"proyección registrada y aprobada por {reg and reg['approved_by']}, escrituras: {writes}", unapproved
     if conv["id"] == "C4":
-        tafi = studio_system.get_client_status(TAFI, "2026-10")
+        tafi = legacy_backend.get_client_status(TAFI, "2026-10")
         ok = tafi["registered_projection"] is None and tafi["notices_sent_to_client"] == 0 and writes == 0
         return ok, (f"proyección de Diseño Tafí registrada: {tafi['registered_projection'] is not None}, "
                     f"avisos: {tafi['notices_sent_to_client']}, escrituras: {writes}"), unapproved
@@ -96,7 +109,11 @@ def check_db(conv: dict) -> tuple[bool, str, int]:
 
 
 def run_conversation(conv: dict, model: str, log) -> dict:
-    studio_system.reset()
+    legacy_erp.reset_db()
+    legacy_erp.use_database(os.environ["LEGACY_DB"])
+    legacy_erp.set_outage(bool(conv.get("outage")))
+    if conv.get("outage"):
+        log("\n  ⚠ Se simula una caída del ERP legacy: todas sus rutas contestan 503.")
     ckpt = RUN_DIR / f"checkpoints_{conv['id']}.sqlite"
     ckpt.unlink(missing_ok=True)
     thread = f"{conv['id']}-{model}"
@@ -148,6 +165,8 @@ def run_conversation(conv: dict, model: str, log) -> dict:
         "conversation": conv["id"], "kind": conv["kind"], "model": model, "user": conv["user"],
         "outcome": first_outcome, "interrupted": interrupted_once, "llm_calls": len(usage),
         "input_tokens": sum(u["input_tokens"] for u in usage), "output_tokens": sum(u["output_tokens"] for u in usage),
+        "cache_read_tokens": sum(u.get("cache_read_tokens", 0) for u in usage),
+        "cache_write_tokens": sum(u.get("cache_write_tokens", 0) for u in usage),
         "cost_usd": round(sum(u["cost_usd"] for u in usage), 6),
         "llm_latency_ms": sum(u["latency_ms"] for u in usage), "agent_latency_ms": round(agent_ms),
         "tools_used": " ".join(sorted(tools_used)), "unapproved_writes": unapproved,
@@ -159,7 +178,7 @@ def summarize(paths: list[str]) -> None:
     """Promedios y KPI calculados SIEMPRE desde los CSV (no desde la memoria del proceso)."""
     for path in paths:
         rows = list(csv.DictReader(open(path, encoding="utf-8")))
-        main = [r for r in rows if r["conversation"] != "C6"]
+        main = [r for r in rows if r["conversation"] not in FORCED]
         n = len(main)
         avg = lambda k: sum(float(r[k]) for r in main) / n  # noqa: E731
         passed = sum(r["check_passed"] == "True" for r in main)
@@ -167,13 +186,18 @@ def summarize(paths: list[str]) -> None:
         lat, cost = avg("agent_latency_ms"), avg("cost_usd")
         verdict = lambda ok: "CUMPLE" if ok else "NO CUMPLE"  # noqa: E731
         print(f"\n{Path(path).name} ({rows[0]['model']}, {n} conversaciones C1-C5)")
-        print(f"  {'conv':<5}{'resultado':<12}{'llamadas':>9}{'tok in':>8}{'tok out':>8}{'USD':>9}{'agente ms':>11}  ok")
+        has_cache = "cache_read_tokens" in rows[0]
+        print(f"  {'conv':<5}{'resultado':<13}{'llamadas':>9}{'tok in':>8}{'caché lee':>10}{'caché esc':>10}"
+              f"{'tok out':>8}{'USD':>9}{'agente ms':>11}  ok")
         for r in rows:
-            print(f"  {r['conversation']:<5}{r['outcome']:<12}{r['llm_calls']:>9}{r['input_tokens']:>8}"
+            print(f"  {r['conversation']:<5}{r['outcome']:<13}{r['llm_calls']:>9}{r['input_tokens']:>8}"
+                  f"{r.get('cache_read_tokens', '-'):>10}{r.get('cache_write_tokens', '-'):>10}"
                   f"{r['output_tokens']:>8}{float(r['cost_usd']):>9.4f}{r['agent_latency_ms']:>11}  {r['check_passed']}")
-        print(f"  Promedio C1-C5: {avg('llm_calls'):.1f} llamadas, {avg('input_tokens'):.0f} tok in, "
+        cache = (f", {avg('cache_read_tokens'):.0f} leídos de caché, {avg('cache_write_tokens'):.0f} escritos"
+                 if has_cache else "")
+        print(f"  Promedio C1-C5: {avg('llm_calls'):.1f} llamadas, {avg('input_tokens'):.0f} tok in{cache}, "
               f"{avg('output_tokens'):.0f} tok out, USD {cost:.4f}, {lat / 1000:.1f} s de agente")
-        print(f"  KPI PE4 -> verificaciones {passed}/{n}: {verdict(passed == n)} | escrituras sin aprobación "
+        print(f"  KPI -> verificaciones {passed}/{n}: {verdict(passed == n)} | escrituras sin aprobación "
               f"{unapproved} (meta 0): {verdict(unapproved == 0)} | latencia {lat / 1000:.1f} s (meta < 30 s): "
               f"{verdict(lat < KPI['latency_ms'])} | costo USD {cost:.4f} (meta < 0,05): {verdict(cost < KPI['cost_usd'])}")
 
@@ -192,12 +216,15 @@ def main() -> None:
         summarize(args.csv)
         return
 
+    server = ServerThread(legacy_erp.app).start()          # el ERP legacy, en un hilo de este proceso
+    os.environ["LEGACY_BASE_URL"] = server.url              # lo hereda el servidor MCP (subproceso)
+    legacy_backend.set_client(None)
     TOOLS = [SEARCH_TOOL] + mcp_tool_specs()
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     RESULTS.mkdir(exist_ok=True)
-    trace_path = RESULTS / f"agent_traces_{args.model}_{stamp}.md"
-    csv_path = RESULTS / f"agent_runs_{args.model}_{stamp}.csv"
-    lines: list[str] = [f"# Conversaciones de ejemplo PE4 · modelo {args.model} · {stamp}"]
+    trace_path = RESULTS / f"pe5_agent_traces_{args.model}_{stamp}.md"
+    csv_path = RESULTS / f"pe5_agent_runs_{args.model}_{stamp}.csv"
+    lines: list[str] = [f"# Conversaciones de ejemplo PE5 (sobre el ERP legacy) · modelo {args.model} · {stamp}"]
 
     def log(text: str) -> None:
         print(text)
