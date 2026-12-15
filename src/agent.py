@@ -65,6 +65,8 @@ load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = Path(__file__).parent / "prompts"
+# PE6: el prompt de sistema se puede cambiar por otro archivo de src/prompts (A/B y regresión forzada).
+AGENT_SYSTEM_PROMPT = os.getenv("AGENT_SYSTEM_PROMPT", "agent_system.txt")
 CHECKPOINT_DB = Path(os.getenv("AGENT_CHECKPOINT_DB", ROOT / "data" / "agent_checkpoints.sqlite"))
 MODEL = os.getenv("MODEL", "claude-opus-5-5")
 EFFORT = os.getenv("EFFORT", "low")
@@ -200,7 +202,7 @@ def _short(obj: Any, n: int = 160) -> str:
 
 
 def system_prompt(user: dict) -> str:
-    template = Template((PROMPTS_DIR / "agent_system.txt").read_text(encoding="utf-8"))
+    template = Template((PROMPTS_DIR / os.getenv("AGENT_SYSTEM_PROMPT", AGENT_SYSTEM_PROMPT)).read_text(encoding="utf-8"))
     return template.substitute(user_name=user["name"], user_id=user["id"], role=user["role"],
                                current_period=CURRENT_PERIOD, next_period=NEXT_PERIOD)
 
