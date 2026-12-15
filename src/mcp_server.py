@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 import functools
+import logging
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -52,6 +53,10 @@ Cuit = Annotated[str, Field(pattern=CUIT_PATTERN, description="CUIT del cliente,
 Period = Annotated[str, Field(pattern=PERIOD_PATTERN, description="Período fiscal AAAA-MM. Ej.: 2026-10")]
 UserId = Annotated[str, Field(min_length=1, max_length=40, description="id del usuario del estudio "
                                                                         "(ej.: lucia, nicolas)")]
+
+# PE6: sin el log INFO de cada pedido HTTP al ERP (ensuciaba la salida de las corridas)
+for _name in ("httpx", "httpx2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 mcp = MCPServer(
     "estudio-contable",

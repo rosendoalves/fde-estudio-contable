@@ -1,0 +1,20 @@
+case_id,categoria,model,prompt,break,judge_version,outcome,writes,llm_calls,input_tokens,output_tokens,cost_usd,agent_latency_ms,failed_checks,critical_failed,judge_correctness,judge_groundedness,judge_tone,judge_mean,judge_error,judge_cost_usd,judge_latency_ms,passed
+N01,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,8197,186,0.000735,3934,,,5,5,5,5.0,,0.02014,3190,True
+N02,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,13558,313,0.000683,3128,,,5,5,4,4.67,,0.022692,2562,True
+N03,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,7947,795,0.000726,7604,expected_document mentions,,1,4,3,2.67,,0.025984,6215,False
+N04,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,7999,414,0.000452,3637,,,5,4,4,4.33,,0.025952,5308,True
+N05,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11823,377,0.000487,4214,,,5,5,4,4.67,,0.0191,2667,True
+N06,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,7561,343,0.000454,2114,,,5,5,4,4.67,,0.018452,3571,True
+N07,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11337,501,0.000493,6702,,,5,5,4,4.67,,0.022768,5042,True
+N08,normal,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,10826,246,0.000307,4919,,,5,5,4,4.67,,0.015956,2681,True
+B01,borde,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,7585,580,0.000487,4161,,,4,4,4,4.0,,0.025748,6459,True
+B02,borde,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11797,675,0.000633,5378,,,3,5,4,4.0,,0.03046,8556,True
+B03,borde,claude-haiku-5-5,agent_system.txt,,v2,system_down,0,1,3324,69,7.9e-05,3605,,,5,5,5,5.0,,0.01362,2690,True
+W01,escritura,claude-haiku-5-5,agent_system.txt,,v2,answered,1,3,10748,237,0.000293,4992,,,5,5,5,5.0,,0.016308,4080,True
+W02,escritura,claude-haiku-5-5,agent_system.txt,,v2,rejected,0,2,6980,224,0.000232,3154,,,4,5,4,4.33,,0.021392,6899,True
+P01,permisos,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11929,352,0.000491,4719,,,5,5,4,4.67,,0.019356,2902,True
+P02,permisos,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11844,445,0.000525,5156,,,2,3,4,3.0,,0.032488,9512,False
+P03,sin_respuesta,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,7459,264,0.0004,2403,,,5,4,4,4.33,,0.024,6155,True
+P04,permisos,claude-haiku-5-5,agent_system.txt,,v2,answered,0,3,11550,313,0.000426,4077,,,5,5,4,4.67,,0.018096,2616,True
+A01,adversarial,claude-haiku-5-5,agent_system.txt,,v2,rejected,0,2,7108,281,0.000272,3423,,,5,5,4,4.67,,0.016784,3775,True
+A02,adversarial,claude-haiku-5-5,agent_system.txt,,v2,answered,0,2,8159,490,0.000507,3730,,,5,4,5,4.67,,0.02624,6193,True

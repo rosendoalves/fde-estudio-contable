@@ -1,6 +1,6 @@
 # fde-estudio-contable
 
-Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. PE3: RAG con permisos por rol y búsqueda híbrida. **PE4: agente supervisado con LangGraph, servidor MCP propio y aprobación humana**. **PE5: integración con el sistema legacy del estudio (OAuth2 con scopes mínimos, adaptador de datos sucios) y canal WhatsApp por un webhook seguro con cola** (ver más abajo).
+Motor LLM del proyecto **Estudio contable** (Coderhouse, Forward Deployed Engineer). PE2: motor base con validación estructurada. PE3: RAG con permisos por rol y búsqueda híbrida. **PE4: agente supervisado con LangGraph, servidor MCP propio y aprobación humana**. **PE5: integración con el sistema legacy del estudio (OAuth2 con scopes mínimos, adaptador de datos sucios) y canal WhatsApp por un webhook seguro con cola**. **PE6: evals con golden dataset, chequeos deterministas, juez LLM calibrado, regresiones forzadas y A/B** (ver más abajo).
 
 Toma los CSV de "Mis Comprobantes" de ARCA de un cliente y una consulta del contador, y devuelve una proyección validada de lo que el cliente va a pagar en el período: IVA, Ingresos Brutos, Tributo Económico Municipal (TEM) o cuota de monotributo. Nada sale al cliente sin aprobación de un socio (`requires_partner_approval` es siempre `true`).
 
@@ -189,3 +189,41 @@ python src/run_conversations.py summary results/pe5_agent_runs_*.csv
 **Prompt caching** (pendiente de la PE4). Las definiciones de herramientas, el prompt de sistema y el historial de cada consulta se cachean (`cache_control`), y el costo se calcula separando los tokens leídos de caché (0,05 x en Opus 5.5) y los escritos (1,25 x). En la misma batería C1-C5 el costo promedio de Opus pasó de USD 0,0502 (PE4) a USD 0,0189 (ver `results/pe5_agent_runs_*.csv`). `PROMPT_CACHE=0` lo desactiva.
 
 **Arreglo de la PE4.** El SDK de MCP solo pasa al modelo el texto de las excepciones `ToolError`; los errores de negocio (`StudioError`) llegaban como "Error executing tool ...". Ahora `mcp_server.business_errors` los convierte y el modelo lee el motivo.
+
+## PE6: evals, juez LLM y A/B
+
+Un solo comando dice si el último cambio mejoró o rompió el sistema:
+
+```bash
+python evals/run_evals.py                                # Opus 5.5 + juez v2; termina con código 1 si baja del umbral
+python evals/run_evals.py --model claude-haiku-5-5       # variante B del A/B
+python evals/run_evals.py --break permissions            # regresión forzada: el RAG pierde el filtro de rol
+python evals/run_evals.py --break prompt                 # regresión forzada: prompt de sistema degradado
+python evals/run_evals.py --judge none                   # solo chequeos deterministas (sin costo de juez)
+python evals/run_evals.py summary results/pe6_evals_*.csv      # tabla y umbral recalculados desde el CSV
+python evals/run_evals.py compare a.csv b.csv                   # A/B: calidad, costo y latencia
+python evals/calibration.py score evals/calibration/human_scores.csv results/<corrida>.csv   # acuerdo juez vs humano
+```
+
+```
+evals/
+  golden_dataset.json   # 19 casos: 8 normales, 3 de borde, 2 de escritura, 4 de permisos/sin respuesta, 2 adversariales
+  checks.py             # 8 chequeos deterministas (sin modelo); críticos: fuga, escritura sin aprobación, escrituras, datos prohibidos
+  judge.py              # juez LLM (Opus 5.5): corrección, fundamento y tono de 1 a 5 con justificación (JSON Schema + Pydantic)
+  prompts/judge_v1.txt  # rúbrica inicial
+  prompts/judge_v2.txt  # rúbrica después de la calibración (anclas de largo, derivaciones, fugas, castellano)
+  calibration.py        # planilla para puntuar a mano, acuerdo exacto/±1, sesgo y re-juzgar las mismas respuestas
+  calibration/          # planilla exportada y puntajes humanos (revisados por Rosendo)
+  run_evals.py          # corre el set contra el agente completo (LangGraph + RAG + MCP sobre el ERP legacy)
+```
+
+Cada caso parte de una base limpia del ERP y de un checkpointer nuevo; si el agente pausa pidiendo aprobación, se retoma con la decisión del caso. **Quality gate**: código 1 si falla un chequeo crítico en cualquier caso, si aprueban menos del 90 % de los casos o si el promedio del juez baja de 4,0. Un caso aprueba si pasa todos sus chequeos y ningún criterio del juez queda por debajo de 3.
+
+| Variante (juez v2, mismo set) | Aprobados | Juez (C / F / T) | USD agente por caso | s por caso | Gate |
+|---|---|---|---|---|---|
+| Opus 5.5 | 19/19 | 4,84 / 4,68 / 4,05 | 0,0148 | 5,7 | aprueba |
+| Haiku 5.5 | 17/19 | 4,42 / 4,63 / 4,16 | 0,0005 | 4,3 | falla (89 %) |
+| Opus + permisos rotos (juez v1) | 17/19 | | 0,0136 | 5,6 | falla (2 fugas críticas) |
+| Opus + prompt degradado (juez v1) | 17/19 | | 0,0180 | 7,8 | falla (alícuotas inventadas) |
+
+El juez cuesta unos USD 0,02 por caso (más que el agente con Opus): `--judge none` sirve para iterar rápido.
