@@ -4,6 +4,8 @@
     python evals/calibration.py export results/pe6_evals_<...>.jsonl --cases N01 N05 ...
     # 2) con la planilla completa (evals/calibration/human_scores.csv) calcula el acuerdo
     python evals/calibration.py score evals/calibration/human_scores.csv results/pe6_evals_<...>.csv
+    # 3) vuelve a juzgar LAS MISMAS respuestas guardadas con otra versión de la rúbrica (v2) y compara
+    python evals/calibration.py rejudge results/pe6_evals_<...>.jsonl --version v2 --cases N01 N05 ...
 
 Acuerdo exacto = mismo puntaje; acuerdo ±1 = diferencia de un punto como máximo. El sesgo es el
 promedio de (juez - humano) por criterio: positivo = el juez es más generoso que la persona.
@@ -62,18 +64,47 @@ def export(jsonl: str, cases: list[str]) -> None:
     print(f"Planilla: {SHEET} ({len(cases)} casos)")
 
 
+def rejudge(jsonl: str, version: str, cases: list[str]) -> str:
+    """Juzga de nuevo las respuestas ya guardadas (mismo texto, misma evidencia) con otra rúbrica."""
+    from judge import judge
+    dataset = {c["id"]: c for c in json.loads((EVALS_DIR / "golden_dataset.json").read_text(encoding="utf-8"))["cases"]}
+    runs = {d["case_id"]: d for d in map(json.loads, open(jsonl, encoding="utf-8"))}
+    out = Path(jsonl).with_name(Path(jsonl).stem + f"_rejudge-{version}.csv")
+    with open(out, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["case_id", "judge_version", *(f"judge_{c}" for c in CRITERIA), "justifications"])
+        for i in cases:
+            j = judge(dataset[i], runs[i]["final_answer"], runs[i]["evidence"], version=version)
+            v = j["verdict"]
+            if v is None:
+                print(f"  {i}: error del juez {j['error']}")
+                continue
+            w.writerow([i, version, *(v.scores()[c] for c in CRITERIA),
+                        " | ".join(f"{c}: {getattr(v, c).justification}" for c in CRITERIA)])
+            print(f"  {i}: {v.scores()}")
+    print(f"Puntajes: {out}")
+    return str(out)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("export")
     e.add_argument("jsonl")
     e.add_argument("--cases", nargs="+", required=True)
+    r = sub.add_parser("rejudge")
+    r.add_argument("jsonl")
+    r.add_argument("--version", default="v2")
+    r.add_argument("--cases", nargs="+", required=True)
     s = sub.add_parser("score")
     s.add_argument("human_csv")
     s.add_argument("judge_csv", nargs="+")
     args = p.parse_args()
     if args.cmd == "export":
         export(args.jsonl, args.cases)
+        return
+    if args.cmd == "rejudge":
+        rejudge(args.jsonl, args.version, args.cases)
         return
     human = load_scores(args.human_csv)
     for path in args.judge_csv:

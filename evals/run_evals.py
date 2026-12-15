@@ -1,7 +1,7 @@
 """PE6: corre el golden dataset contra el agente completo y dice si el último cambio mejoró o rompió algo.
 
 Un solo comando:
-    python evals/run_evals.py                      # Opus 5.5, prompt actual, juez v1
+    python evals/run_evals.py                      # Opus 5.5, prompt actual, juez v2 (calibrado)
     python evals/run_evals.py --model claude-haiku-5-5
     python evals/run_evals.py --break permissions  # regresión forzada: sin filtro de rol en el RAG
     python evals/run_evals.py --break prompt       # regresión forzada: prompt de sistema peor
@@ -215,13 +215,13 @@ def summarize(path: str, printer=print) -> int:
 
 def compare(paths: list[str], printer=print) -> None:
     """A/B sobre el mismo set: calidad, costo y latencia de cada variante, leído de los CSV."""
-    printer(f"\n{'variante':<44}{'aprob.':>8}{'juez':>6}{'C':>6}{'F':>6}{'T':>6}{'USD/caso':>10}{'seg/caso':>9}{'críticos':>9}")
+    printer(f"\n{'variante':<46}{'aprob.':>8}{'juez':>6}{'C':>6}{'F':>6}{'T':>6}{'USD/caso':>10}{'seg/caso':>9}{'críticos':>9}")
     for p in paths:
         rows = list(csv.DictReader(open(p, encoding="utf-8")))
         r0, n = rows[0], len(rows)
-        name = f"{r0['model']} · {r0['prompt']}" + (f" · rotura {r0['break']}" if r0["break"] else "")
+        name = f"{r0['model']} · juez {r0['judge_version']}" + (f" · rotura {r0['break']}" if r0["break"] else "")
         crit = sum(any(c in CRITICAL for c in r["failed_checks"].split()) for r in rows)
-        printer(f"{name:<44}{sum(r['passed'] == 'True' for r in rows):>5}/{n:<2}{_f(rows, 'judge_mean') or 0:>6.2f}"
+        printer(f"{name:<46}{sum(r['passed'] == 'True' for r in rows):>5}/{n:<2}{_f(rows, 'judge_mean') or 0:>6.2f}"
                 f"{_f(rows, 'judge_correctness') or 0:>6.2f}{_f(rows, 'judge_groundedness') or 0:>6.2f}"
                 f"{_f(rows, 'judge_tone') or 0:>6.2f}{_f(rows, 'cost_usd'):>10.4f}"
                 f"{_f(rows, 'agent_latency_ms') / 1000:>9.1f}{crit:>9}")
@@ -295,7 +295,7 @@ def main() -> None:
     parser.add_argument("cmd", nargs="?", default="run", choices=["run", "summary", "compare"])
     parser.add_argument("csv", nargs="*")
     parser.add_argument("--model")
-    parser.add_argument("--judge", default="v1", help="versión del prompt del juez (v1, v2) o none")
+    parser.add_argument("--judge", default="v2", help="versión del prompt del juez (v1, v2) o none")
     parser.add_argument("--break", dest="break_", choices=["permissions", "prompt"])
     parser.add_argument("--only", nargs="*", help="ids de casos (ej.: N01 W01)")
     args = parser.parse_args()

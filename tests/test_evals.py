@@ -102,7 +102,7 @@ def verdict_json(c=5, g=4, t=3):
                        for k, v in (("correctness", c), ("groundedness", g), ("tone", t))})
 
 
-@pytest.mark.parametrize("version", ["v1"])
+@pytest.mark.parametrize("version", ["v1", "v2"])
 def test_judge_returns_structured_scores(version):
     out = judge.judge(CASES["N01"], "5 %", "[search_documents] ...", version=version,
                       client=fake_client(verdict_json()))
